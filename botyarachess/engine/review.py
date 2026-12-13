@@ -185,6 +185,23 @@ def _material_pawns(board: chess.Board, color: chess.Color) -> float:
     return total
 
 
+# Classification thresholds. `wpl` is the win-percentage drop (0..100);
+# `mover_before` / `mover_after` are pawn-unit evaluations from the mover's
+# point of view, `sacrifice_pawns` the material given up (positive = lost
+# material), and `gap` the engine's best-vs-second-best difference.
+WPL_BEST = 1.0
+WPL_EXCELLENT = 2.0
+WPL_GOOD = 5.0
+WPL_INACCURACY = 10.0
+WPL_MISTAKE = 20.0
+BRILLIANT_SACRIFICE = 1.5
+BRILLIANT_MIN_EVAL = 0.3
+GREAT_GAP = 1.5
+GREAT_MIN_EVAL = -0.5
+MISS_BEFORE = 2.0
+MISS_AFTER = 1.0
+
+
 def _classify_ply(*, is_book: bool, played_best: bool, cpl: int, wpl: float,
                   gap: float | None, sacrifice_pawns: float,
                   mover_before: float, mover_after: float) -> str:
@@ -194,24 +211,28 @@ def _classify_ply(*, is_book: bool, played_best: bool, cpl: int, wpl: float,
     """
     if is_book:
         return "book"
-    if played_best or wpl <= 1:
-        if sacrifice_pawns >= 1.5 and mover_after >= 0.3:
-            return "brilliant"
-        # "great" = rare only-move; meaningless when the position is already
-        # completely decided (then a matching move is simply "best")
-        if gap is not None and gap >= 1.5 and mover_after >= -0.5 \
-                and mover_before <= 5.0:
+    if played_best or wpl <= WPL_BEST:
+        # A real sacrifice is never reported as plain "best": it is either
+        # brilliant (still clearly better) or a great, position-saving move.
+        if sacrifice_pawns >= BRILLIANT_SACRIFICE:
+            if mover_after >= BRILLIANT_MIN_EVAL:
+                return "brilliant"
+            if mover_after >= GREAT_MIN_EVAL:
+                return "great"
+        # "great" = a stand-out move (the engine's runner-up is far behind),
+        # regardless of how large the advantage already was.
+        if gap is not None and gap >= GREAT_GAP and mover_after >= GREAT_MIN_EVAL:
             return "great"
         return "best"
-    if wpl <= 2:
+    if wpl <= WPL_EXCELLENT:
         return "excellent"
-    if wpl <= 5:
+    if wpl <= WPL_GOOD:
         return "good"
-    if mover_before >= 2.0 and mover_after <= 0.8:
+    if mover_before >= MISS_BEFORE and mover_after <= MISS_AFTER:
         return "miss"  # had a winning position and let it slip
-    if wpl <= 10:
+    if wpl <= WPL_INACCURACY:
         return "inaccuracy"
-    if wpl <= 20:
+    if wpl <= WPL_MISTAKE:
         return "mistake"
     return "blunder"
 

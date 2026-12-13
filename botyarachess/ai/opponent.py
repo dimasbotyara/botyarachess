@@ -20,6 +20,13 @@ from .prompts import build_prompt, build_retry_prompt, parse_reply, resolve_move
 
 AI_MAX_ATTEMPTS = 3
 
+# Sent as the provider's system message; the position prompt goes in the
+# user message. Passing the whole prompt twice (as before) doubled the cost.
+SYSTEM_PROMPT = (
+    "You are a helpful chess assistant. Follow the instructions in the "
+    "user message exactly and never invent moves."
+)
+
 
 class AIResult:
     """Outcome of one AI turn, ready for the caller to apply."""
@@ -71,7 +78,7 @@ def make_ai_move(game: Game, board: chess.Board, player_message: str | None) -> 
     for attempt in range(1, AI_MAX_ATTEMPTS + 1):
         result.attempts = attempt
         try:
-            raw = providers.call_llm(cfg, prompt, prompt)
+            raw = providers.call_llm(cfg, SYSTEM_PROMPT, prompt)
         except providers.AIProviderError as exc:
             result.error_key = "ai.provider_error"
             result.chat_kind = "key"

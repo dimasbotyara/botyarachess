@@ -52,10 +52,21 @@ def persona_for(key: str, custom: str) -> tuple[str, str]:
     return PERSONAS[key]
 
 
+# The prompt asks for UCI only, so the SAN list is pure token overhead.
+LEGAL_HISTORY_LIMIT = 40
+
+
 def legal_moves_text(board: chess.Board) -> str:
     uci = ", ".join(m.uci() for m in board.legal_moves)
-    san = ", ".join(board.san(m) for m in board.legal_moves)
-    return f"UCI: {uci}\nSAN: {san}"
+    return f"UCI: {uci}"
+
+
+def _history_text(san_history: list[str]) -> str:
+    if not san_history:
+        return "none yet — this is the first move"
+    if len(san_history) > LEGAL_HISTORY_LIMIT:
+        return "… " + " ".join(san_history[-LEGAL_HISTORY_LIMIT:])
+    return " ".join(san_history)
 
 
 def build_prompt(board: chess.Board, *, ai_color: str, username: str,
@@ -71,7 +82,7 @@ def build_prompt(board: chess.Board, *, ai_color: str, username: str,
     else:
         intro = (f"You are a chess-playing AI in a friendly game of chess as "
                  f"{ai_color.capitalize()} against a human player named {username}.")
-    history = " ".join(san_history) or "none yet — this is the first move"
+    history = _history_text(san_history)
     last = last_move_san or "none yet — the game just started"
     message = (player_message or "").strip()
     if message:
