@@ -1,6 +1,6 @@
 // UI helpers: DOM building, toasts, modals, clipboard, clock formatting.
 import { icon } from './icons.js';
-import { t } from './i18n.js';
+import { t, hasKey } from './i18n.js';
 
 /** Tiny DOM builder: el('div.card.highlight', {onclick}, children...).
  * Classes may be separated by dots and/or spaces. */
@@ -53,6 +53,12 @@ export function toastError(error, fallbackKey = 'common.error') {
   if (key.includes('|')) {
     const [base, param] = key.split('|');
     toast(t('ai.provider_error|{msg}', { msg: param }).replace('{msg}', param), 'error');
+    return;
+  }
+  // Server codes such as `invalid_illegal` or `not_ai_turn` have no string
+  // entry; show the generic error instead of leaking the raw code.
+  if (!hasKey(key)) {
+    toast(t(fallbackKey), 'error');
     return;
   }
   toast(t(key, key), 'error');

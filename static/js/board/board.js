@@ -119,7 +119,7 @@ export class ChessBoardUI {
     return map;
   }
 
-  setPosition(fen, { animate = true } = {}) {
+  setPosition(fen, { animate = true, lastMove = null } = {}) {
     const target = this._parseFenBoard(fen);
 
     // Pass 1: keep identical pieces in place; collect the rest.
@@ -140,6 +140,23 @@ export class ChessBoardUI {
     // full re-render.
     const pairs = [];
     const consumed = new Set();
+    // Prefer the piece that just moved when the caller knows it: this is
+    // deterministic for castling chains and avoids an arbitrary pairing when
+    // several same-type pieces are on the board.
+    if (lastMove && lastMove.from && lastMove.to) {
+      const fromIdx = removed.findIndex((r) => r.square === lastMove.from);
+      const toIdx = added.findIndex(([square]) => square === lastMove.to);
+      if (fromIdx >= 0 && toIdx >= 0) {
+        const [toSquare, info] = added[toIdx];
+        const piece = removed[fromIdx].piece;
+        if (!consumed.has(fromIdx) && piece.type === info.type
+            && piece.color === info.color) {
+          consumed.add(fromIdx);
+          pairs.push({ from: removed[fromIdx], toSquare, info });
+          added.splice(toIdx, 1);
+        }
+      }
+    }
     for (const [toSquare, info] of added) {
       const matchIdx = removed.findIndex((r, i) => !consumed.has(i)
         && r.piece.type === info.type && r.piece.color === info.color);

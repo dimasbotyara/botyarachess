@@ -44,27 +44,28 @@ const board = new ChessBoardUI(document.getElementById('board'), {
 let currentPly = plies.length;
 let analysis = null;
 
+const positions = [new Chess()];
+
 function positionAfter(n) {
-  const chess = new Chess();
-  for (let i = 0; i < n; i += 1) chess.move(plies[i]); // raw SAN strings
-  return chess;
+  while (positions.length <= n) {
+    const prev = positions[positions.length - 1];
+    const next = new Chess(prev.fen());
+    next.move(plies[positions.length - 1]); // raw SAN strings
+    positions.push(next);
+  }
+  return positions[n];
 }
 
 function showPly(n) {
   currentPly = Math.max(0, Math.min(n, plies.length));
   const chess = positionAfter(currentPly);
-  board.setPosition(chess.fen(), { animate: true });
-  if (currentPly > 0) {
-    const last = pliesData()[currentPly - 1];
-    const uci = last.uci || '';
-    if (uci.length >= 4) {
-      board.setHighlights({ lastMove: { from: uci.slice(0, 2), to: uci.slice(2, 4) } });
-    } else {
-      board.setHighlights({});
-    }
-  } else {
-    board.setHighlights({});
-  }
+  const last = currentPly > 0 ? pliesData()[currentPly - 1] : null;
+  const uci = (last && last.uci) || '';
+  const lastMove = uci.length >= 4
+    ? { from: uci.slice(0, 2), to: uci.slice(2, 4) }
+    : null;
+  board.setPosition(chess.fen(), { animate: true, lastMove });
+  board.setHighlights({ lastMove });
   // ply indicator between the arrows
   const plyNode = document.getElementById('nav-ply');
   if (plyNode) plyNode.textContent = `${currentPly} / ${plies.length}`;
@@ -120,6 +121,16 @@ function buildMoveList() {
   showPly(currentPly);
 }
 
+function withAlpha(color, alpha) {
+  const hex = String(color).trim();
+  if (/^#[0-9a-f]{6}$/i.test(hex)) return hex + alpha;
+  if (/^#[0-9a-f]{3}$/i.test(hex)) {
+    const full = '#' + hex.slice(1).split('').map((c) => c + c).join('');
+    return full + alpha;
+  }
+  return color;
+}
+
 function drawGraph() {
   const canvas = document.getElementById('eval-graph');
   if (!canvas || !analysis) return;
@@ -135,6 +146,7 @@ function drawGraph() {
   const styles = getComputedStyle(document.documentElement);
   const accent = styles.getPropertyValue('--accent').trim() || '#888';
   const border = styles.getPropertyValue('--border').trim() || '#444';
+  const fill = withAlpha(accent, '55');
 
   ctx.clearRect(0, 0, width, height);
   // middle line
@@ -153,7 +165,7 @@ function drawGraph() {
   ctx.lineTo(width, height / 2);
   ctx.lineTo(0, height / 2);
   ctx.closePath();
-  ctx.fillStyle = accent + '55';
+  ctx.fillStyle = fill;
   ctx.fill();
 
   // line

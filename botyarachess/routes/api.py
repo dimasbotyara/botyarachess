@@ -272,10 +272,13 @@ def game_state(game_id: int):
         abort(403)
     from ..games.manager import LOBBY, clocks_payload
     room = LOBBY.get_room(game_id)
-    payload = service.state_payload(game, clocks=clocks_payload(room) if room else None)
+    is_player = game.is_player(current_user.id)
+    payload = service.state_payload(
+        game,
+        clocks=clocks_payload(room) if room else None,
+        include_chat=is_player,
+    )
     payload["my_color"] = game.color_of(current_user.id)
-    if game.mode == "ai":
-        payload["chat"] = [m.payload() for m in game.messages.limit(200)]
     return jsonify(payload)
 
 

@@ -18,6 +18,7 @@ import json
 import math
 import shutil
 import threading
+import time
 
 import chess
 import chess.engine
@@ -30,6 +31,9 @@ SPEEDS = {"fast": 0.15, "normal": 0.4, "deep": 1.2}
 _JOBS: dict[str, dict] = {}
 _LOCK = threading.Lock()
 _JOB_SEQ = 0
+# Completed jobs stay queryable briefly (the review page polls for progress),
+# then are dropped so a long-running server does not accumulate them.
+JOB_TTL_SECONDS = 15 * 60
 
 MATE_SCORE_CP = 10000
 
@@ -386,6 +390,7 @@ def start_review(app, game, speed: str = "normal") -> dict:
     except chess.engine.EngineError:
         pass
 
+    _prune_jobs()
     with _LOCK:
         existing = _running_job_for_game(game.id)
         if existing:
@@ -418,10 +423,12 @@ def start_review(app, game, speed: str = "normal") -> dict:
                 fresh_game.analysis_json = json.dumps(result, ensure_ascii=False)
                 _db.session.commit()
                 with _LOCK:
-                    _JOBS[job_id].update(done=True, progress=100)
+                    _JOBS[job_id].update(done=True, progress=100,
+                                         finished_at=time.time())
             except Exception as exc:  # noqa: BLE001 - surfaced to the client
                 with _LOCK:
-                    _JOBS[job_id].update(done=True, error=str(exc) or exc.__class__.__name__)
+                    _JOBS[job_id].update(done=True, error=str(exc) or exc.__class__.__name__,
+                                          finished_at=time.time())
 
     threading.Thread(target=runner, daemon=True, name=f"review-{job_id}").start()
     return {"available": True, "job_id": job_id, "running": True}
@@ -433,7 +440,17 @@ def _set_progress(job_id: str, done: int, total: int) -> None:
             _JOBS[job_id]["progress"] = int(done / max(1, total) * 100)
 
 
+def _prune_jobs(now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    with _LOCK:
+        for job_id, job in list(_JOBS.items()):
+            if job.get("done") and job.get("finished_at") is not None \
+                    and now - job["finished_at"] > JOB_TTL_SECONDS:
+                del _JOBS[job_id]
+
+
 def job_status(job_id: str) -> dict | None:
+    _prune_jobs()
     with _LOCK:
         job = _JOBS.get(job_id)
         return dict(job) if job else None
