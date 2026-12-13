@@ -289,7 +289,10 @@ def on_game_chat(data):
         return
     game = db.session.get(Game, game_id)
     room = manager.LOBBY.get_room(game_id)
-    if game is None or room is None:
+    if game is None or room is None or room.finished:
+        return
+    # Only the two players may talk in the game room (spectators can join).
+    if room.color_for(current_user.id) is None:
         return
     message = ChatMessage(game_id=game.id, sender="player", text=text[:500])
     db.session.add(message)
