@@ -17,6 +17,13 @@ const createRated = document.getElementById('create-rated');
 let waiting = false;
 let myChallengeCode = null;
 
+/** Wrap an icon() SVG string in a real element (el() would print it as text). */
+function iconNode(name) {
+  const span = el('span');
+  span.innerHTML = icon(name);
+  return span;
+}
+
 const socket = io();
 
 socket.on('connect', () => {
@@ -80,7 +87,7 @@ function renderChallenges(challenges) {
       }, t('common.cancel'))
         : el('button.btn.btn-primary', {
           onclick: () => socket.emit('challenge:join', { code: challenge.code }),
-        }, icon('play'), t('lobby.join_btn')),
+        }, iconNode('play'), t('lobby.join_btn')),
     );
     list.append(row);
   }

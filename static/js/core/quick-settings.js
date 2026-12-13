@@ -9,6 +9,13 @@ import { icon } from './icons.js';
 
 const isAuth = () => document.body.dataset.auth === '1';
 
+/** Wrap an icon() SVG string in a real element (el() would print it as text). */
+function iconNode(name) {
+  const span = el('span');
+  span.innerHTML = icon(name);
+  return span;
+}
+
 function persistToServer() {
   if (!isAuth()) return;
   import('./api.js').then(({ api }) => {
@@ -121,7 +128,7 @@ function buildContent() {
   wrap.append(langRow);
 
   wrap.append(el('a.qs-footer', { href: '/settings' },
-    icon('settings'), t('quick.all_settings')));
+    iconNode('settings'), t('quick.all_settings')));
   return wrap;
 }
 

@@ -29,8 +29,9 @@ export class ChessBoardUI {
     this.drag = null;
     this.lastMove = null;
     this.checkSquare = null;
-    this.viewOnly = false;
+    this.viewOnly = !!opts.viewOnly;
     this.autoFlip = false;
+    this._movePending = false;
 
     this.el = document.createElement('div');
     this.el.className = 'chessboard';
@@ -245,6 +246,9 @@ export class ChessBoardUI {
 
   setOrientation(orientation) {
     if (orientation !== 'white' && orientation !== 'black') return;
+    // A flip rebuilds the squares; an in-flight drag would point at stale
+    // cells, so drop its clone instead of leaving it pinned to the page.
+    this._cancelDrag();
     this.orientation = orientation;
     this._buildSquares();
     this._refreshHighlightClasses();
@@ -257,7 +261,11 @@ export class ChessBoardUI {
   // -------------------------------------------------------------- controls
   setViewOnly(flag) {
     this.viewOnly = !!flag;
-    if (flag) this.setHighlights({});
+    if (flag) {
+      this.selected = null;
+      this._cancelDrag();
+      this.setHighlights({});
+    }
   }
 
   getLegalTargets(square) {
@@ -269,6 +277,11 @@ export class ChessBoardUI {
     this.el.addEventListener('pointerdown', (e) => this._onDown(e));
     window.addEventListener('pointermove', (e) => this._onMove(e), { passive: false });
     window.addEventListener('pointerup', (e) => this._onUp(e));
+    // A cancelled gesture (system gesture, browser UI, lost focus) or a
+    // pointerup delivered outside the window would otherwise leave the
+    // drag clone pinned to the page forever.
+    window.addEventListener('pointercancel', (e) => this._onCancel(e));
+    window.addEventListener('blur', () => this._cancelDrag());
   }
 
   _squareFromEvent(e) {
@@ -292,6 +305,9 @@ export class ChessBoardUI {
 
   _onDown(e) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // Drop a stale drag (e.g. a pointerup that never arrived) before starting
+    // a new one, so its clone cannot linger next to this piece.
+    this._cancelDrag();
     const square = this._squareFromEvent(e);
     if (!square) return;
     e.preventDefault();
@@ -368,13 +384,25 @@ export class ChessBoardUI {
     }
   }
 
-  _onUp(e) {
-    if (!this.drag || e.pointerId !== this.drag.pointerId) return;
+  _onCancel(e) {
+    if (!this.drag) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== this.drag.pointerId) return;
+    this._cancelDrag();
+  }
+
+  _cancelDrag() {
+    if (!this.drag) return;
     const drag = this.drag;
     this.drag = null;
     const piece = this.pieces.get(drag.from);
     if (piece) piece.el.style.opacity = '';
     drag.ghost?.remove();
+  }
+
+  _onUp(e) {
+    if (!this.drag || e.pointerId !== this.drag.pointerId) return;
+    const drag = this.drag;
+    this._cancelDrag();
 
     const target = this._squareFromEvent(e);
     if (drag.moved) {
@@ -394,18 +422,26 @@ export class ChessBoardUI {
   }
 
   async _requestMove(from, to) {
+    if (this._movePending) return;   // a rapid second click must not send twice
     const legal = this.getLegalTargets(from);
     if (!legal.includes(to)) return;
-    const piece = this.pieces.get(from);
-    let promotion = null;
-    if (piece && piece.type === 'p' && (to[1] === '8' || to[1] === '1')) {
-      promotion = await this.askPromotion(piece.color);
-      if (!promotion) return;
-    }
-    const applied = await this.opts.onAttemptMove({ from, to, promotion });
-    if (!applied) {
-      this.selected = null;
-      this.setHighlights({ lastMove: this.lastMove, checkSquare: this.checkSquare });
+    // Held from the promotion prompt onward: a second click while the
+    // promotion dialog is open must not queue a second move.
+    this._movePending = true;
+    try {
+      const piece = this.pieces.get(from);
+      let promotion = null;
+      if (piece && piece.type === 'p' && (to[1] === '8' || to[1] === '1')) {
+        promotion = await this.askPromotion(piece.color);
+        if (!promotion) return;
+      }
+      const applied = await this.opts.onAttemptMove({ from, to, promotion });
+      if (!applied) {
+        this.selected = null;
+        this.setHighlights({ lastMove: this.lastMove, checkSquare: this.checkSquare });
+      }
+    } finally {
+      this._movePending = false;
     }
   }
 

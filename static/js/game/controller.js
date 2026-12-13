@@ -24,6 +24,13 @@ const CLASS_ICON = {
   mistake: 'triangle-alert', blunder: 'flame',
 };
 
+/** Wrap an icon() SVG string in a real element (el() would print it as text). */
+function iconNode(name, cls = '') {
+  const span = el('span');
+  span.innerHTML = icon(name, cls);
+  return span;
+}
+
 export class GameController {
   constructor({ mode, state, myColor, isPlayer, transport, boardEl }) {
     this.mode = mode;
@@ -38,6 +45,7 @@ export class GameController {
     const storedFlip = localStorage.getItem('botyarachess.autoflip');
     let profileSettings = {};
     try { profileSettings = JSON.parse(document.body.dataset.settings || '{}'); } catch { /* */ }
+    this.profileSettings = profileSettings;
     this.autoFlip = storedFlip !== null
       ? storedFlip === '1'
       : (profileSettings.autoflip ?? false);
@@ -63,9 +71,12 @@ export class GameController {
   // ------------------------------------------------------------- structure
   _buildBoard(boardEl) {
     const movableColor = this.mode === 'hotseat' ? (this.myColor || null) : this.myColor;
+    const settings = this.profileSettings || {};
     this.board = new ChessBoardUI(boardEl, {
       orientation: this.myColor === 'black' ? 'black' : 'white',
-      coords: true,
+      coords: settings.coords !== false,
+      animation: settings.animations !== false,
+      highlightLegal: settings.highlight_legal !== false,
       movableColor: this.isPlayer ? movableColor : 'nobody',
       getMoves: (square) => this._legalTargets(square),
       onAttemptMove: ({ from, to, promotion }) => this._attemptMove(from, to, promotion),
@@ -187,9 +198,16 @@ export class GameController {
   // ---------------------------------------------------------- state updates
   /** The one entry point every transport uses to sync UI with the server. */
   applyState(state, { flags = {}, silent = false } = {}) {
+    // Ignore partial/acknowledgement payloads (the online transport returns
+    // null instead, but a single malformed frame must not corrupt the board).
+    if (!state || typeof state.fen !== 'string' || !Array.isArray(state.moves)) return;
     const finishedNow = this.state.status === 'active' && state.status === 'finished';
+    try {
+      this.chess.load(state.fen);
+    } catch {
+      return;
+    }
     this.state = state;
-    this.chess.load(state.fen);
     this.viewPly = state.moves.length;
 
     this._syncBoard(flags, silent);
@@ -298,8 +316,9 @@ export class GameController {
       ${this.state.clocks ? `<div class="clock" id="clock-${color}">--:--</div>` : ''}`;
     this._renderCaptured();
     if (this.state.clocks) {
-      this.dom.clockTop = document.getElementById('clock-top');
-      this.dom.clockBottom = document.getElementById('clock-bottom');
+      const clockNode = document.getElementById(`clock-${color}`);
+      if (color === this.board.orientation) this.dom.clockBottom = clockNode;
+      else this.dom.clockTop = clockNode;
     }
   }
 
@@ -620,8 +639,7 @@ export class GameController {
     }
 
     const content = el('div', { style: 'text-align:center' });
-    const iconHolder = el('span');
-    iconHolder.innerHTML = icon(iconName, 'result-icon');
+    const iconHolder = iconNode(iconName, 'result-icon');
     content.append(
       iconHolder,
       el('h3', {}, title),
@@ -631,16 +649,17 @@ export class GameController {
     const actions = el('div.modal-actions', { style: 'justify-content:center; flex-wrap:wrap' });
     if (this.mode === 'online') {
       actions.append(el('button.btn.btn-primary', { onclick: () => { this.transport.rematch?.(); modal.close(); } },
-        icon('refresh-cw'), t('game.rematch')));
+        iconNode('refresh-cw'), t('game.rematch')));
     } else if (this.mode === 'ai') {
-      actions.append(el('a.btn.btn-primary', { href: '/play/ai' }, icon('refresh-cw'), t('game.new_game')));
+      actions.append(el('a.btn.btn-primary', { href: '/play/ai' },
+        iconNode('refresh-cw'), t('game.new_game')));
     } else {
       actions.append(el('button.btn.btn-primary', { onclick: async () => {
         const created = await this.transport.newHotseat?.();
         if (created) window.location.href = `/game/${created}`;
-      } }, icon('refresh-cw'), t('game.new_game')));
+      } }, iconNode('refresh-cw'), t('game.new_game')));
     }
-    actions.append(el('a.btn', { href: '/games' }, icon('history'), t('nav.history')));
+    actions.append(el('a.btn', { href: '/games' }, iconNode('history'), t('nav.history')));
     content.append(actions);
     const modal = openModal(content, { dismissible: true });
   }

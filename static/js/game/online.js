@@ -20,18 +20,18 @@ async function main() {
   });
 
   socket.on('game:state', (payload) => {
-    controller.applyState(payload);
+    controller?.applyState(payload);
   });
 
   socket.on('game:move', (payload) => {
-    controller.applyState(payload, { flags: payload.flags || {} });
+    controller?.applyState(payload, { flags: payload.flags || {} });
   });
 
   socket.on('game:over', (payload) => {
-    controller.stopClocks();
-    if (payload.state) {
-      controller.applyState(payload.state, { flags: { game_over: true } });
-    }
+    // Apply the finished state first (it restarts the clock interval via
+    // setClocks), then stop the timer — stopping beforehand would be undone.
+    if (payload.state) controller?.applyState(payload.state, { flags: { game_over: true } });
+    controller?.stopClocks();
   });
 
   socket.on('game:chat', (data) => {
@@ -85,8 +85,10 @@ async function main() {
     isPlayer,
     transport: {
       sendMove(uci) {
+        // The server's game:move broadcast is the authoritative update; do not
+        // apply an acknowledgement payload as if it were a full state.
         socket.emit('game:move', { game_id: gameId, uci });
-        return new Promise((resolve) => { resolve({ ok: true }); });
+        return Promise.resolve(null);
       },
       resign() { socket.emit('game:resign', { game_id: gameId }); },
       offerDraw() { socket.emit('game:draw:offer', { game_id: gameId }); },
