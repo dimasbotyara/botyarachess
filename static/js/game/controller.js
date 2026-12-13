@@ -59,7 +59,7 @@ export class GameController {
     this._collectDom();
     this._wireControls();
     this.applyState(state, { silent: true });
-    this._renderChat(state.chat || []);
+    if (Array.isArray(state.chat)) this._renderChat(state.chat);
     // finished games with saved analysis get class icons in the move list
     if (state.status === 'finished') this._loadAnalysis();
     if (mode === 'ai' && (transport.ai || {}).chat_enabled === false) {
@@ -215,6 +215,9 @@ export class GameController {
     this._renderMoves();
     this._renderCaptured();
     this._renderStatus();
+    // Chat rides along only on payloads that carry it (initial state,
+    // AI turns). Move/clock updates must not wipe the visible transcript.
+    if (Array.isArray(state.chat)) this._renderChat(state.chat);
     if (state.clocks) this.setClocks(state.clocks);
 
     if (flags.game_over || finishedNow || state.status === 'finished') {
@@ -251,7 +254,7 @@ export class GameController {
       }
     }
 
-    this.board.setPosition(this.state.fen);
+    this.board.setPosition(this.state.fen, { lastMove: last });
     this.board.setHighlights({
       lastMove: last,
       checkSquare,
@@ -384,15 +387,22 @@ export class GameController {
     if (ply === this.state.moves.length) {
       this.viewPly = ply;
       this.chess.load(this.state.fen);
-      this.board.setPosition(this.state.fen);
+      const last = this.state.last_move
+        ? { from: this.state.last_move.slice(0, 2), to: this.state.last_move.slice(2, 4) }
+        : null;
+      this.board.setPosition(this.state.fen, { lastMove: last });
       this._markCurrentPly();
       this.board.setViewOnly(true);
       return;
     }
     const replay = new Chess();
     for (let i = 0; i < ply; i += 1) replay.move(this.state.moves[i].san);
+    const move = this.state.moves[ply - 1];
+    const lastMove = move
+      ? { from: move.uci.slice(0, 2), to: move.uci.slice(2, 4) }
+      : null;
     this.viewPly = ply;
-    this.board.setPosition(replay.fen());
+    this.board.setPosition(replay.fen(), { lastMove });
     this.board.setHighlights({});
     this.board.setViewOnly(true);
     this._markCurrentPly();
@@ -561,6 +571,12 @@ export class GameController {
   setClocks(payload) {
     if (!payload) return;
     this._clockBase = payload;
+    // Anchor the local tick to performance.now(): the server's values are
+    // already current at payload creation, so wall-clock skew between client
+    // and server must not leak into the display.
+    this._clockAnchor = (typeof performance !== 'undefined' && performance.now)
+      ? performance.now()
+      : Date.now();
     if (this._clockTimer) clearInterval(this._clockTimer);
     this._clockTimer = setInterval(() => this._tickClocks(), 200);
     this._tickClocks();
@@ -569,7 +585,9 @@ export class GameController {
   _tickClocks() {
     const base = this._clockBase;
     if (!base) return;
-    const elapsed = (Date.now() / 1000 - base.server_ts) * 1000;
+    const elapsed = (typeof performance !== 'undefined' && performance.now
+      ? performance.now()
+      : Date.now()) - (this._clockAnchor ?? Date.now());
     const values = { white: base.white, black: base.black };
     if (base.running) {
       values[base.running] = Math.max(0, values[base.running] - elapsed);

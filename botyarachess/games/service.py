@@ -194,11 +194,15 @@ def to_pgn(game: Game) -> str:
 
 
 def state_payload(game: Game, board: chess.Board | None = None,
-                  clocks: dict | None = None) -> dict:
-    """Canonical JSON snapshot of a game for any client."""
+                  clocks: dict | None = None, include_chat: bool = False) -> dict:
+    """Canonical JSON snapshot of a game for any client.
+
+    `include_chat` is opt-in: online spectators can read a finished game's
+    state, but they must not receive the two players' chat history.
+    """
     board = board or board_from_game(game)
     last_uci = game.uci_list[-1] if game.uci_list else None
-    return {
+    payload = {
         "id": game.id,
         "mode": game.mode,
         "fen": board.fen(),
@@ -218,3 +222,6 @@ def state_payload(game: Game, board: chess.Board | None = None,
         "ai_side": game.ai_side,
         "clocks": clocks,
     }
+    if include_chat:
+        payload["chat"] = [m.payload() for m in game.messages.limit(200)]
+    return payload

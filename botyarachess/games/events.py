@@ -238,7 +238,11 @@ def on_game_join(data):
     elif not game.is_player(current_user.id):
         pass  # spectator: fine
     clocks = manager.clocks_payload(room) if room else None
-    emit("game:state", service.state_payload(game, clocks=clocks))
+    emit("game:state", service.state_payload(
+        game,
+        clocks=clocks,
+        include_chat=game.is_player(current_user.id),
+    ))
 
 
 # ------------------------------------------------------------------- gameplay
@@ -386,6 +390,7 @@ def _finish(room: manager.Room, loser_color: str | None, termination: str) -> No
     if room.finished:
         return
     room.finished = True
+    room.finished_at = time.monotonic()
     room.stop_event.set()
 
     game = db.session.get(Game, room.game_id)
@@ -410,6 +415,7 @@ def _finish(room: manager.Room, loser_color: str | None, termination: str) -> No
 def _close_room(room: manager.Room, game: Game) -> None:
     """Called after a move ended the game (mate/stalemate/draw rules)."""
     room.finished = True
+    room.finished_at = time.monotonic()
     room.stop_event.set()
     socketio.emit("game:over", {
         "result": game.result,
@@ -420,9 +426,14 @@ def _close_room(room: manager.Room, game: Game) -> None:
 
 
 def _flag_watcher() -> None:
-    """Background loop: flag players who ran out of time."""
+    """Background loop: flag players who ran out of time and prune stale rooms."""
     while True:
         time.sleep(0.5)
+        now = time.monotonic()
+        for game_id, room in list(manager.LOBBY.rooms.items()):
+            if room.finished and room.finished_at is not None \
+                    and now - room.finished_at > manager.ROOM_TTL_SECONDS:
+                manager.LOBBY.drop_room(game_id)
         for room in list(manager.LOBBY.rooms.values()):
             if room.finished or room.tc_key == "none":
                 continue

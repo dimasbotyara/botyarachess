@@ -35,6 +35,11 @@ export function setLang(lang, { persist = true, notify = true } = {}) {
   if (notify) window.dispatchEvent(new CustomEvent('langchange', { detail: lang }));
 }
 
+export function hasKey(key) {
+  return (DICTS[currentLang] && DICTS[currentLang][key] !== undefined)
+    || DICTS.en[key] !== undefined;
+}
+
 export function t(key, params = {}) {
   const dict = DICTS[currentLang] || DICTS.en;
   let template = dict[key] ?? DICTS.en[key] ?? key;

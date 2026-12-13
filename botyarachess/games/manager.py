@@ -17,6 +17,10 @@ from ..games.service import TIME_CONTROLS
 
 CODE_ALPHABET = string.ascii_uppercase + string.digits
 GRACE_SECONDS = 20  # reconnect window before a disconnect counts as abandoning
+# Finished rooms are kept briefly so a rematch can still be offered; after
+# that they are dropped instead of accumulating for the lifetime of the
+# process.
+ROOM_TTL_SECONDS = 15 * 60
 
 
 def new_code() -> str:
@@ -53,6 +57,7 @@ class Room:
     draw_offered_by: str | None = None
     rematch_offered_by: int | None = None
     finished: bool = False
+    finished_at: float | None = None
     stop_event: threading.Event = field(default_factory=threading.Event)
 
     def seat_for(self, user_id: int) -> Seat | None:
@@ -214,10 +219,21 @@ def apply_move_clock(room: Room, mover_color: str) -> None:
 def clocks_payload(room: Room) -> dict | None:
     if room.tc_key == "none":
         return None
+    # Return the remaining time *at payload creation*, not the value stored
+    # at the last move: the client ticks down locally from here and must not
+    # depend on the client's wall clock being in sync with the server's.
+    white = room.white_ms
+    black = room.black_ms
     active = room.active_clock()
+    if active:
+        color, remaining = active
+        if color == "white":
+            white = remaining
+        else:
+            black = remaining
     return {
-        "white": room.white_ms,
-        "black": room.black_ms,
+        "white": white,
+        "black": black,
         "running": active[0] if active else None,
         "server_ts": time.time(),
     }
