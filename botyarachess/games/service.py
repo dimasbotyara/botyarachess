@@ -109,9 +109,12 @@ def finish_game(game: Game, result: str, termination: str) -> None:
 
     if game.mode == "online" and game.rated:
         update_ratings(game)
-    for color, user in (("white", game.white), ("black", game.black)):
-        if user is not None:
-            user.record(result, color)
+    # Hotseat games are played by one account on both sides; counting both
+    # seats would add a win *and* a loss (or two draws) for a single game.
+    if game.white_id != game.black_id:
+        for color, user in (("white", game.white), ("black", game.black)):
+            if user is not None:
+                user.record(result, color)
     db.session.commit()
 
 

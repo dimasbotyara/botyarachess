@@ -369,6 +369,10 @@ def resign(game_id: int):
     if not game.is_active():
         return jsonify(error="game_over"), 400
     color = game.color_of(current_user.id) or "white"
+    if game.mode == "hotseat":
+        # One account sits on both sides: resign the side that is on move.
+        board = service.board_from_game(game)
+        color = "white" if board.turn == chess.WHITE else "black"
     result = "0-1" if color == "white" else "1-0"
     service.finish_game(game, result, "resign")
     board = service.board_from_game(game)
@@ -432,9 +436,17 @@ def manual_reply(game_id: int):
     game = _get_game_or_404(game_id)
     if game.mode != "ai":
         return jsonify(error="not_ai"), 400
+    if not game.is_active():
+        return jsonify(error="game_over"), 400
+    board = service.board_from_game(game)
+    # A pasted reply answers the AI's turn; without this check a paste could
+    # be applied as the *human's* move (or two replies in a row).
+    ai_color = game.ai_side or "black"
+    expected_turn = chess.WHITE if ai_color == "white" else chess.BLACK
+    if board.turn != expected_turn:
+        return jsonify(error="not_ai_turn"), 400
     data = request.get_json(silent=True) or {}
     text = str(data.get("text") or "")
-    board = service.board_from_game(game)
     move, chat = opponent.parse_manual_reply(board, text)
     if move is None:
         # The "second message": give the player a corrective prompt to re-send.
