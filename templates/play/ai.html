@@ -22,7 +22,7 @@
       </select>
     </div>
     <div class="check-row" style="margin-bottom:15px">
-      <input type="checkbox" id="ai-chat-on" checked>
+      <input type="checkbox" id="ai-chat-on" {% if current_user.ai.chat_enabled %}checked{% endif %}>
       <span data-i18n="settings.ai_chat">AI chat enabled</span>
     </div>
     <button class="btn btn-primary btn-block btn-lg" type="submit">
@@ -56,7 +56,10 @@
     e.preventDefault();
     const color = document.getElementById('ai-color').value;
     try {
-      const { game_id } = await api('/api/games/ai', { method: 'POST', body: { color } });
+      const { game_id } = await api('/api/games/ai', {
+        method: 'POST',
+        body: { color, chat_enabled: document.getElementById('ai-chat-on').checked },
+      });
       window.location.href = `/game/${game_id}`;
     } catch (error) { toastError(error); }
   });

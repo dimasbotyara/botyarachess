@@ -10,15 +10,26 @@ Flow per AI turn:
 from __future__ import annotations
 
 import chess
+from flask import current_app, has_app_context
 
 from ..extensions import db
+from ..games.service import random_legal_uci
 from ..localization.strings import locale_for
 from ..models import ChatMessage, Game, User
-from ..games.service import random_legal_uci
 from . import providers
 from .prompts import build_prompt, build_retry_prompt, parse_reply, resolve_move
 
 AI_MAX_ATTEMPTS = 3
+
+
+def _max_attempts() -> int:
+    if has_app_context():
+        try:
+            return max(1, int(current_app.config.get("AI_MAX_ATTEMPTS", AI_MAX_ATTEMPTS)))
+        except (TypeError, ValueError):
+            pass
+    return AI_MAX_ATTEMPTS
+
 
 # Sent as the provider's system message; the position prompt goes in the
 # user message. Passing the whole prompt twice (as before) doubled the cost.
@@ -44,6 +55,16 @@ def _ai_user(game: Game) -> User | None:
     return game.white if game.ai_side == "black" else game.black
 
 
+def _game_ai_config(game: Game, user: User | None) -> dict:
+    """Use the opponent snapshot stored on the game, not later profile edits."""
+    cfg = dict(user.ai) if user else {}
+    if game.ai_provider:
+        cfg["provider"] = game.ai_provider
+        cfg["model"] = game.ai_model or ""
+    cfg["chat_enabled"] = getattr(game, "ai_chat_enabled", True)
+    return cfg
+
+
 def persist_ai_chat(game: Game, chat: str | None, kind: str = "text") -> None:
     if chat:
         db.session.add(ChatMessage(game_id=game.id, sender="ai", text=chat, kind=kind))
@@ -51,7 +72,15 @@ def persist_ai_chat(game: Game, chat: str | None, kind: str = "text") -> None:
 
 
 def persist_player_chat(game: Game, text: str) -> None:
-    db.session.add(ChatMessage(game_id=game.id, sender="player", text=text[:500]))
+    # AI games have exactly one human seat. Keep its id so chat history can
+    # identify the sender when the transcript is rendered again.
+    human = game.white if game.white_id is not None else game.black
+    db.session.add(ChatMessage(
+        game_id=game.id,
+        sender="player",
+        user_id=human.id if human is not None else None,
+        text=text[:500],
+    ))
     db.session.commit()
 
 
@@ -60,7 +89,7 @@ def make_ai_move(game: Game, board: chess.Board, player_message: str | None) -> 
     result = AIResult()
     user = _ai_user(game)
     lang = locale_for(user)
-    cfg = user.ai if user else {}
+    cfg = _game_ai_config(game, user)
     ai_color = game.ai_side or "black"
 
     prompt = build_prompt(
@@ -75,7 +104,8 @@ def make_ai_move(game: Game, board: chess.Board, player_message: str | None) -> 
         persona_custom=cfg.get("persona_custom") or "",
     )
 
-    for attempt in range(1, AI_MAX_ATTEMPTS + 1):
+    provider_failed = False
+    for attempt in range(1, _max_attempts() + 1):
         result.attempts = attempt
         try:
             raw = providers.call_llm(cfg, SYSTEM_PROMPT, prompt)
@@ -83,6 +113,7 @@ def make_ai_move(game: Game, board: chess.Board, player_message: str | None) -> 
             result.error_key = "ai.provider_error"
             result.chat_kind = "key"
             result.chat = f"ai.provider_error|{exc}"
+            provider_failed = True
             break
 
         move_token, chat = parse_reply(raw)
@@ -100,8 +131,10 @@ def make_ai_move(game: Game, board: chess.Board, player_message: str | None) -> 
             persona_custom=cfg.get("persona_custom") or "",
         )
 
-    if result.move is None:
-        # All attempts failed: apologize and keep the game going.
+    if result.move is None and not provider_failed:
+        # Only malformed/illegal model answers get a random-move fallback.
+        # A network/API failure must never make an arbitrary move for the
+        # player; the caller should report the failure and leave the turn intact.
         result.used_fallback = True
         result.chat_kind = "key"
         if result.chat is None:
@@ -121,14 +154,15 @@ def build_manual_prompt(game: Game, board: chess.Board) -> str:
     """Prompt shown to the player for copy-pasting into any external chatbot."""
     user = _ai_user(game)
     lang = locale_for(user) if user else "en"
-    cfg = user.ai if user else {}
+    cfg = _game_ai_config(game, user)
     return build_prompt(
         board,
         ai_color=game.ai_side or "black",
         username=user.username if user else "Player",
         san_history=game.san_list[:-1] if game.san_list else [],
         last_move_san=game.san_list[-1] if game.san_list else None,
-        player_message=last_player_message(game),
+        player_message=(last_player_message(game)
+                        if getattr(game, "ai_chat_enabled", True) else None),
         lang=lang,
         persona_key=cfg.get("persona") or "coach",
         persona_custom=cfg.get("persona_custom") or "",
@@ -147,7 +181,7 @@ def build_manual_retry_prompt(game: Game, board: chess.Board, bad_text: str) -> 
     """Corrective prompt (the "second message") for the manual mode."""
     user = _ai_user(game)
     lang = locale_for(user) if user else "en"
-    cfg = user.ai if user else {}
+    cfg = _game_ai_config(game, user)
     return build_retry_prompt(
         board, bad_reply=bad_text or "(empty reply)", lang=lang,
         persona_key=cfg.get("persona") or "coach",

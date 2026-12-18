@@ -32,11 +32,12 @@ function iconNode(name, cls = '') {
 }
 
 export class GameController {
-  constructor({ mode, state, myColor, isPlayer, transport, boardEl }) {
+  constructor({ mode, state, myColor, isPlayer, transport, boardEl, userId = null }) {
     this.mode = mode;
     this.state = state;
     this.myColor = myColor;          // 'white' | 'black' | null (hotseat both)
     this.isPlayer = isPlayer;
+    this.userId = userId === null ? null : Number(userId);
     this.transport = transport;
     this.chess = new Chess();
     this.chess.load(state.fen);
@@ -50,6 +51,7 @@ export class GameController {
       ? storedFlip === '1'
       : (profileSettings.autoflip ?? false);
     this.overHandled = false;
+    this.aiFailed = false;
 
     this._clockTimer = null;
     this._clockBase = null;
@@ -209,6 +211,13 @@ export class GameController {
     }
     this.state = state;
     this.viewPly = state.moves.length;
+    if (this.mode === 'ai'
+        && (state.status !== 'active' || state.turn === this.myColor)) {
+      this.aiFailed = false;
+    }
+    if (this.mode === 'ai') {
+      document.getElementById('btn-ai-retry')?.classList.toggle('hidden', !this.aiFailed);
+    }
 
     this._syncBoard(flags, silent);
     this._renderPlayers();
@@ -229,6 +238,8 @@ export class GameController {
         if (!silent) sounds.gameEnd();
         this._showResultModal(state);
       }
+    } else {
+      document.getElementById('game-nav')?.classList.remove('visible');
     }
     // enable end-game affordances
     document.getElementById('btn-pgn')?.classList.toggle('hidden', state.moves.length === 0);
@@ -384,15 +395,23 @@ export class GameController {
   /** Step through a finished (or running) game without touching the server. */
   _jumpTo(ply) {
     if (this.mode === 'online' && this.state.status === 'active') return;
-    if (ply === this.state.moves.length) {
+    ply = Math.max(0, Math.min(ply, this.state.moves.length));
+    const atLatest = ply === this.state.moves.length;
+    if (atLatest) {
       this.viewPly = ply;
       this.chess.load(this.state.fen);
       const last = this.state.last_move
         ? { from: this.state.last_move.slice(0, 2), to: this.state.last_move.slice(2, 4) }
         : null;
       this.board.setPosition(this.state.fen, { lastMove: last });
+      this.board.setHighlights({ lastMove: last });
       this._markCurrentPly();
-      this.board.setViewOnly(true);
+      document.getElementById('game-nav')?.classList.toggle(
+        'visible', this.state.status === 'finished');
+      // Returning to the latest position must restore normal play in a
+      // running local game instead of leaving the board permanently view-only.
+      this.board.setViewOnly(!this.isPlayer || this.state.status !== 'active'
+        || this._cannotMoveNow());
       return;
     }
     const replay = new Chess();
@@ -403,8 +422,9 @@ export class GameController {
       : null;
     this.viewPly = ply;
     this.board.setPosition(replay.fen(), { lastMove });
-    this.board.setHighlights({});
+    this.board.setHighlights({ lastMove });
     this.board.setViewOnly(true);
+    document.getElementById('game-nav')?.classList.add('visible');
     this._markCurrentPly();
   }
 
@@ -467,8 +487,8 @@ export class GameController {
       iconName = 'check';
       node.classList.add('win');
     } else if (this.mode === 'ai' && this.state.turn !== this.myColor) {
-      text = t('game.thinking');
-      iconName = 'brain';
+      text = this.aiFailed ? t('ai.retry') : t('game.thinking');
+      iconName = this.aiFailed ? 'refresh-cw' : 'brain';
       node.classList.add('alert');
     } else if (this.mode === 'hotseat') {
       text = t('game.hotseat_turn', {
@@ -489,7 +509,14 @@ export class GameController {
     }
     node.innerHTML = `${icon(iconName)}<span>${esc(text)}</span>`;
     this.dom.thinking?.classList.toggle('visible',
-      this.mode === 'ai' && this.state.status === 'active' && this.state.turn !== this.myColor);
+      this.mode === 'ai' && this.state.status === 'active'
+      && this.state.turn !== this.myColor && !this.aiFailed);
+  }
+
+  setAiFailed(flag) {
+    this.aiFailed = Boolean(flag);
+    document.getElementById('btn-ai-retry')?.classList.toggle('hidden', !this.aiFailed);
+    this._renderStatus();
   }
 
   // ------------------------------------------------------------------ chat
@@ -512,10 +539,30 @@ export class GameController {
     } else {
       text = msg.text;
     }
-    const isMe = msg.sender === 'player';
-    const who = isMe
-      ? (this.state.players[this.myColor || 'white']?.username || t('common.you'))
-      : (this.mode === 'ai' ? t('game.ai_name') : msg.username || '?');
+
+    const players = this.state.players || {};
+    const ownName = this.myColor ? players[this.myColor]?.username : null;
+    const messageUserId = msg.user_id !== undefined && msg.user_id !== null
+      ? Number(msg.user_id) : null;
+    const senderPlayer = [players.white, players.black].find((player) =>
+      player && messageUserId !== null && player.id === messageUserId);
+    // Online history used to have no sender id. New rows carry user_id; the
+    // username fallback keeps optimistic/live messages working, while old
+    // anonymous rows are shown as unknown instead of being misattributed.
+    const isMe = this.mode === 'online'
+      ? (messageUserId !== null
+        ? messageUserId === this.userId
+        : Boolean(this.myColor && msg.sender === 'player'
+          && msg.username && msg.username === ownName))
+      : msg.sender === 'player';
+    let who;
+    if (isMe) {
+      who = ownName || t('common.you');
+    } else if (this.mode === 'ai' && msg.sender === 'ai') {
+      who = t('game.ai_name');
+    } else {
+      who = senderPlayer?.username || msg.username || '?';
+    }
     const row = el(`div.chat-msg${isMe ? ' me' : ''}`, {},
       el('span.who', {}, who + ':'),
       el('span.txt', {}, text),
@@ -647,6 +694,9 @@ export class GameController {
     if (isDraw) {
       title = t('game.drawn');
       iconName = 'handshake';
+    } else if (this.mode === 'online' && !this.isPlayer) {
+      title = `${t('common.' + winner)} — ${t('game.victory')}`;
+      iconName = 'trophy';
     } else if (this.mode === 'hotseat') {
       title = `${t('common.' + winner)} — ${t('game.victory')}`;
       iconName = 'trophy';
@@ -666,8 +716,10 @@ export class GameController {
 
     const actions = el('div.modal-actions', { style: 'justify-content:center; flex-wrap:wrap' });
     if (this.mode === 'online') {
-      actions.append(el('button.btn.btn-primary', { onclick: () => { this.transport.rematch?.(); modal.close(); } },
-        iconNode('refresh-cw'), t('game.rematch')));
+      if (this.isPlayer) {
+        actions.append(el('button.btn.btn-primary', { onclick: () => { this.transport.rematch?.(); modal.close(); } },
+          iconNode('refresh-cw'), t('game.rematch')));
+      }
     } else if (this.mode === 'ai') {
       actions.append(el('a.btn.btn-primary', { href: '/play/ai' },
         iconNode('refresh-cw'), t('game.new_game')));

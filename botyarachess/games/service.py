@@ -9,7 +9,6 @@ import random
 
 import chess
 import chess.pgn
-import io
 
 from ..extensions import db
 from ..models import Game, utcnow
@@ -89,12 +88,12 @@ def apply_move(game: Game, uci_text: str) -> tuple[dict, chess.Board]:
     game.moves_san = (game.moves_san + " " + san).strip()
 
     result, termination = status_after(board)
+    flags["check"] = board.is_check()
+    flags["checkmate"] = board.is_checkmate()
+    flags["stalemate"] = board.is_stalemate()
     if result != "*":
         flags["game_over"] = True
-        flags["check"] = board.is_check()
         finish_game(game, result, termination)
-    else:
-        flags["check"] = board.is_check()
 
     return flags, board
 
@@ -220,6 +219,7 @@ def state_payload(game: Game, board: chess.Board | None = None,
         "rated": game.rated,
         "players": game.players_payload(),
         "ai_side": game.ai_side,
+        "ai_chat_enabled": getattr(game, "ai_chat_enabled", True),
         "clocks": clocks,
     }
     if include_chat:

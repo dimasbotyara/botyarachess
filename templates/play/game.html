@@ -95,6 +95,9 @@
       <button class="btn" id="btn-flip"><span data-icon="refresh-cw"></span><span data-i18n="game.flip">Flip</span></button>
       <button class="btn" id="btn-autoflip"><span data-icon="rotate-ccw"></span><span data-i18n="game.autoflip">Auto-flip</span></button>
       <button class="btn" id="btn-undo"><span data-icon="undo-2"></span><span data-i18n="game.undo">Undo</span></button>
+      {% if game.mode == 'ai' %}
+      <button class="btn hidden" id="btn-ai-retry"><span data-icon="refresh-cw"></span><span data-i18n="ai.retry">Retry AI move</span></button>
+      {% endif %}
       <button class="btn" id="btn-draw"><span data-icon="handshake"></span><span data-i18n="game.draw_offer">Draw</span></button>
       <button class="btn" id="btn-resign"><span data-icon="flag"></span><span data-i18n="game.resign">Resign</span></button>
       <button class="btn" id="btn-rematch"><span data-icon="refresh-cw"></span><span data-i18n="game.rematch">Rematch</span></button>

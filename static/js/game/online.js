@@ -36,7 +36,7 @@ async function main() {
 
   socket.on('game:chat', (data) => {
     if (data.user_id === myUserId()) return; // already shown optimistically
-    controller.appendChatMessage({ sender: 'other',
+    controller.appendChatMessage({ sender: 'other', user_id: data.user_id,
       username: data.username, text: data.text, kind: 'text' });
   });
 
@@ -83,6 +83,7 @@ async function main() {
     state,
     myColor,
     isPlayer,
+    userId: Number(root.dataset.userId || 0),
     transport: {
       sendMove(uci) {
         // The server's game:move broadcast is the authoritative update; do not
@@ -95,7 +96,10 @@ async function main() {
       rematch() { socket.emit('game:rematch', { game_id: gameId }); },
       chat(text) {
         socket.emit('game:chat', { game_id: gameId, text });
-        controller.appendChatMessage({ sender: 'player', username: root.dataset.username, text, kind: 'text' });
+        controller.appendChatMessage({
+          sender: 'player', user_id: Number(root.dataset.userId || 0),
+          username: root.dataset.username, text, kind: 'text',
+        });
       },
     },
     boardEl: document.getElementById('board'),

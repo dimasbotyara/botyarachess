@@ -133,17 +133,26 @@ class Lobby:
                 if challenge.user_id == user_id:
                     del self.challenges[code]
 
-    def take_challenge(self, code: str) -> Challenge | None:
+    def take_challenge(self, code: str, *, exclude_user_id: int | None = None) -> Challenge | None:
         with self.lock:
+            challenge = self.challenges.get(code)
+            if challenge is None or challenge.user_id == exclude_user_id:
+                return None
             return self.challenges.pop(code, None)
 
     # ------------------------------------------------------------ quick match
     def queue_add(self, entry: QueueEntry) -> QueueEntry | None:
         """Add the player to a queue; returns an opponent if one was waiting."""
         with self.lock:
-            bucket = self.queues.setdefault(entry.tc_key, [])
-            # same user might double-click; drop stale duplicates
-            bucket[:] = [e for e in bucket if e.user_id != entry.user_id]
+            # Rated and casual players must not be matched into a game with a
+            # different rating preference. The time control is part of the key
+            # too, so every queued entry has compatible settings.
+            bucket_key = f"{entry.tc_key}:{int(entry.rated)}"
+            # A user may change settings or open another tab; they must have
+            # at most one queued entry across all buckets.
+            for queued in self.queues.values():
+                queued[:] = [e for e in queued if e.user_id != entry.user_id]
+            bucket = self.queues.setdefault(bucket_key, [])
             if bucket:
                 opponent = bucket.pop(0)
                 return opponent
@@ -159,7 +168,7 @@ class Lobby:
     def create_room(self, game_id: int, tc_key: str, rated: bool,
                     white_user, black_user, start_clocks: bool) -> Room:
         tc = TIME_CONTROLS[tc_key]
-        initial, increment = tc if tc else (0, 0)
+        initial, _increment = tc if tc else (0, 0)
         room = Room(
             game_id=game_id,
             code=new_code(),
@@ -206,13 +215,32 @@ def apply_move_clock(room: Room, mover_color: str) -> None:
         return
     now = time.monotonic()
     if room.last_tick is not None:
-        elapsed_ms = int((now - room.last_tick) * 1000)
+        elapsed_ms = max(0, int((now - room.last_tick) * 1000))
         tc = TIME_CONTROLS[room.tc_key]
         increment_ms = tc[1] * 1000
         if mover_color == "white":
             room.white_ms = max(0, room.white_ms - elapsed_ms + increment_ms)
         else:
             room.black_ms = max(0, room.black_ms - elapsed_ms + increment_ms)
+    room.last_tick = now
+
+
+def settle_clocks(room: Room) -> None:
+    """Freeze the running clock at its current value without an increment.
+
+    Resignation, agreement and timeout all end the game between moves. The
+    stored values must include the elapsed time since the previous move,
+    otherwise the final payload can show a clock that is still running.
+    """
+    if room.tc_key == "none" or room.last_tick is None:
+        return
+    now = time.monotonic()
+    elapsed_ms = max(0, int((now - room.last_tick) * 1000))
+    color = "white" if room.board.turn == chess.WHITE else "black"
+    if color == "white":
+        room.white_ms = max(0, room.white_ms - elapsed_ms)
+    else:
+        room.black_ms = max(0, room.black_ms - elapsed_ms)
     room.last_tick = now
 
 

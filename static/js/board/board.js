@@ -62,7 +62,8 @@ export class ChessBoardUI {
     for (const square of this._squareOrder()) {
       const file = FILES.indexOf(square[0]);
       const rank = Number(square[1]);
-      const light = (file + rank) % 2 === 1;
+      // a1 is dark; h1 and a8 are light. The old parity was inverted.
+      const light = (file + rank) % 2 === 0;
       const cell = document.createElement('div');
       cell.className = `square ${light ? 'light' : 'dark'}`;
       cell.dataset.square = square;
@@ -281,7 +282,11 @@ export class ChessBoardUI {
     if (flag) {
       this.selected = null;
       this._cancelDrag();
-      this.setHighlights({});
+      // Blocking input must not erase the last-move/check highlights.
+      this.setHighlights({
+        lastMove: this.lastMove,
+        checkSquare: this.checkSquare,
+      });
     }
   }
 

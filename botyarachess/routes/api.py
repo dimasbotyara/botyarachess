@@ -2,22 +2,28 @@
 from __future__ import annotations
 
 import json as _json
+import math
+from urllib.parse import quote
 
 import chess
 from flask import Blueprint, Response, abort, jsonify, request
 from flask_login import current_user, login_required
 
 from ..ai import opponent, providers
-from ..config import Config
 from ..engine import review
 from ..extensions import db
 from ..games import service
-from ..localization.strings import locale_for
 from ..models import ChatMessage, Game, User
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 
 VALID_SPEEDS = ("fast", "normal", "deep")
+
+
+def _as_bool(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 # ------------------------------------------------------------------ account
@@ -61,6 +67,8 @@ def get_ai_settings():
 @login_required
 def save_ai_settings():
     data = request.get_json(silent=True) or {}
+    if "provider" in data and str(data["provider"]) not in providers.PROVIDERS:
+        return jsonify(error="invalid_input"), 400
     patch = {}
     for key in ("provider", "model", "base_url", "lm_host", "persona",
                 "persona_custom"):
@@ -68,16 +76,22 @@ def save_ai_settings():
             patch[key] = str(data[key])[:200]
     if "lm_port" in data:
         try:
-            patch["lm_port"] = int(data["lm_port"])
+            port = int(data["lm_port"])
+            if not 1 <= port <= 65535:
+                raise ValueError
+            patch["lm_port"] = port
         except (TypeError, ValueError):
             return jsonify(error="invalid_input"), 400
     if "temperature" in data:
         try:
-            patch["temperature"] = min(2.0, max(0.0, float(data["temperature"])))
+            temperature = float(data["temperature"])
+            if not math.isfinite(temperature):
+                raise ValueError
+            patch["temperature"] = min(2.0, max(0.0, temperature))
         except (TypeError, ValueError):
             return jsonify(error="invalid_input"), 400
     if "chat_enabled" in data:
-        patch["chat_enabled"] = bool(data["chat_enabled"])
+        patch["chat_enabled"] = _as_bool(data["chat_enabled"])
     if "api_key" in data:
         key = str(data["api_key"])
         if key == "__clear__":
@@ -118,8 +132,6 @@ def test_ai():
 @api_bp.post("/security/password")
 @login_required
 def change_password():
-    from werkzeug.security import check_password_hash
-
     data = request.get_json(silent=True) or {}
     current = str(data.get("current") or "")
     new = str(data.get("new") or "")
@@ -146,6 +158,7 @@ def delete_account():
     user_id = current_user.id
     Game.query.filter(Game.white_id == user_id).update({"white_id": None})
     Game.query.filter(Game.black_id == user_id).update({"black_id": None})
+    ChatMessage.query.filter(ChatMessage.user_id == user_id).update({"user_id": None})
     user = db.session.get(User, user_id)
     db.session.delete(user)
     db.session.commit()
@@ -184,11 +197,16 @@ def export_data():
         ],
     }
     body = _json.dumps(payload, ensure_ascii=False, indent=2)
+    filename = f"botyarachess-{current_user.username}.json"
+    ascii_filename = filename.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    disposition = (
+        f"attachment; filename=\"{ascii_filename}\"; "
+        f"filename*=UTF-8''{quote(filename, safe='')}"
+    )
     return Response(
         body,
         mimetype="application/json",
-        headers={"Content-Disposition":
-                 f"attachment; filename=botyarachess-{current_user.username}.json"},
+        headers={"Content-Disposition": disposition},
     )
 
 
@@ -223,6 +241,7 @@ def create_ai():
         color = "white"
     ai_side = "black" if color == "white" else "white"
     ai_cfg = current_user.masked_ai()
+    chat_enabled = _as_bool(data.get("chat_enabled", ai_cfg.get("chat_enabled", True)))
     game = Game(
         mode="ai",
         white_id=current_user.id if color == "white" else None,
@@ -230,6 +249,7 @@ def create_ai():
         ai_side=ai_side,
         ai_provider=ai_cfg.get("provider", "manual"),
         ai_model=ai_cfg.get("model", ""),
+        ai_chat_enabled=chat_enabled,
     )
     db.session.add(game)
     db.session.commit()
@@ -327,22 +347,36 @@ def post_move(game_id: int):
 def _run_ai_turn(game: Game, player_message: str | None) -> dict | None:
     """Let the AI answer; returns its move/chat or a manual-mode marker."""
     cfg = current_user.masked_ai()
-    if (cfg.get("provider") or "manual") == "manual":
-        if player_message:
+    provider = game.ai_provider or cfg.get("provider") or "manual"
+    chat_enabled = getattr(game, "ai_chat_enabled", True)
+    if provider == "manual":
+        if player_message and chat_enabled:
             opponent.persist_player_chat(game, player_message)
         return {"need_prompt": True}
 
-    if player_message:
+    if player_message and chat_enabled:
         opponent.persist_player_chat(game, player_message)
 
     board = service.board_from_game(game)
-    result = opponent.make_ai_move(game, board, player_message)
+    result = opponent.make_ai_move(
+        game, board, player_message if chat_enabled else None
+    )
     if result.move is None:
-        return {"ai_chat": result.chat, "ai_chat_kind": result.chat_kind,
-                "ai_failed": True}
+        # Keep the turn intact on provider failure, but make the error visible
+        # in the same chat transcript as other AI responses.
+        if result.chat and chat_enabled:
+            opponent.persist_ai_chat(game, result.chat, result.chat_kind)
+        return {
+            "ai_chat": result.chat,
+            "ai_chat_kind": result.chat_kind,
+            "ai_failed": True,
+            "ai_error": result.error_key,
+            "ai_attempts": result.attempts,
+        }
 
     flags, board = service.apply_move(game, result.move.uci())
-    opponent.persist_ai_chat(game, result.chat, result.chat_kind)
+    if chat_enabled:
+        opponent.persist_ai_chat(game, result.chat, result.chat_kind)
     db.session.commit()
     return {
         "ai_move": {"uci": result.move.uci(), "san": flags["san"]},
@@ -457,7 +491,8 @@ def manual_reply(game_id: int):
         return jsonify(error="ai.illegal_move", retry_prompt=retry), 400
 
     flags, board = service.apply_move(game, move.uci())
-    opponent.persist_ai_chat(game, chat)
+    if getattr(game, "ai_chat_enabled", True):
+        opponent.persist_ai_chat(game, chat)
     db.session.commit()
     payload = service.state_payload(game, board=board)
     payload["flags"] = {k: v for k, v in flags.items() if k != "san"}
@@ -494,6 +529,11 @@ def review_status(job_id: str):
     status = review.job_status(job_id)
     if status is None:
         return jsonify(error="no_job"), 404
+    game = db.session.get(Game, status.get("game_id"))
+    if game is None:
+        return jsonify(error="no_job"), 404
+    if not game.is_player(current_user.id):
+        abort(403)
     return jsonify(status)
 
 

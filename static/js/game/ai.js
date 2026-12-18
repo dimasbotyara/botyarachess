@@ -10,6 +10,7 @@ async function main() {
   const isManual = root.dataset.aiProvider === 'manual';
 
   let thinking = false;
+  let pendingChat = '';
 
   const controller = new GameController({
     mode: 'ai',
@@ -22,14 +23,19 @@ async function main() {
         thinking = true;
         controller.setThinking(true);
         try {
-          const message = (document.getElementById('chat-input')?.value || '').trim();
+          const typedMessage = (document.getElementById('chat-input')?.value || '').trim();
+          // The Send button clears the input, so retain its text until the
+          // move that carries this turn's message to the server.
+          const message = pendingChat || typedMessage;
           const payload = await api(`/api/games/${state.id}/move`, {
             method: 'POST',
             body: { uci, message },
           });
+          pendingChat = '';
           if (document.getElementById('chat-input')) {
             document.getElementById('chat-input').value = '';
           }
+          handleAiFailure(payload);
           return payload;
         } finally {
           thinking = false;
@@ -73,12 +79,42 @@ async function main() {
         } catch (error) { toastError(error); }
       },
       chat(text) {
-        // goes to the model together with the next move; show immediately
+        // Goes to the model together with the next move; show immediately.
+        pendingChat = text;
         controller.showPlayerBubble(text);
       },
     },
     boardEl: document.getElementById('board'),
   });
+
+  const retryButton = document.getElementById('btn-ai-retry');
+
+  function handleAiFailure(payload) {
+    controller.setAiFailed(Boolean(payload.ai_failed));
+    if (payload.ai_failed) {
+      toastError(payload.ai_chat || payload.ai_error || 'ai.provider_error');
+    }
+  }
+
+  async function retryAi() {
+    if (thinking) return;
+    thinking = true;
+    controller.setThinking(true);
+    try {
+      const payload = await api(`/api/games/${state.id}/move`, {
+        method: 'POST', body: { uci: '' },
+      });
+      controller.applyState(payload, { flags: payload.flags || {} });
+      handleAiFailure(payload);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      thinking = false;
+      controller.setThinking(false);
+    }
+  }
+
+  retryButton?.addEventListener('click', retryAi);
 
   // AI chat is sent together with the next move; chat UI stays visible
   if (isManual) {
@@ -92,15 +128,16 @@ async function main() {
     }
   } else {
     document.getElementById('manual-box')?.classList.add('hidden');
-    // AI plays white on a fresh game: nudge it once.
-    if (state.status === 'active' && state.turn !== myColor
-        && state.moves.length === 0) {
-      try {
-        const payload = await api(`/api/games/${state.id}/move`, {
-          method: 'POST', body: { uci: '' },
-        });
-        controller.applyState(payload, { flags: payload.flags || {} });
-      } catch (error) { toastError(error); }
+    if (state.status === 'active' && state.turn !== myColor) {
+      if (state.moves.length === 0) {
+        // AI plays white on a fresh game: nudge it once.
+        await retryAi();
+      } else {
+        // A reload can happen while an AI request is in flight (or after a
+        // provider failure). The server does not continue that request in the
+        // background, so offer an explicit recovery instead of a dead board.
+        controller.setAiFailed(true);
+      }
     }
   }
 

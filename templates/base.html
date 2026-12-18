@@ -16,7 +16,7 @@
     (function () {
       try {
         var theme = localStorage.getItem('botyarachess.theme')
-          || '{{ current_theme or "classic-dark" }}';
+          || {{ (current_theme or "classic-dark") | tojson }};
         document.documentElement.dataset.theme = theme;
       } catch (e) { /* storage disabled */ }
     })();
