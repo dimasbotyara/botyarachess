@@ -14,15 +14,16 @@ import threading
 import time
 
 import chess
-from flask import request
+from flask import current_app, request
 from flask_login import current_user
-from flask_socketio import disconnect, emit, join_room, leave_room
+from flask_socketio import disconnect, emit, join_room
 
 from ..extensions import db, socketio
-from ..models import ChatMessage, Game, User, utcnow
+from ..models import ChatMessage, Game, User
 from . import manager, service
 
 ROOM_PREFIX = "game:"
+USER_PREFIX = "user:"
 SID_USER: dict[str, dict] = {}
 _SID_LOCK = threading.Lock()
 
@@ -31,6 +32,11 @@ _flag_thread_started = False
 
 def game_room(game_id: int) -> str:
     return f"{ROOM_PREFIX}{game_id}"
+
+
+def user_room(user_id: int) -> str:
+    """Private socket room for every tab belonging to one player."""
+    return f"{USER_PREFIX}{user_id}"
 
 
 def _broadcast_lobby() -> None:
@@ -57,6 +63,7 @@ def on_connect():
             "user_id": current_user.id,
             "username": current_user.username,
         }
+    join_room(user_room(current_user.id))
     emit("lobby:state", {"challenges": LOBBY_PAYLOAD()})
 
 
@@ -92,11 +99,12 @@ def _handle_seat_drop(user_id: int, sid: str) -> None:
 
     seat = room.seat_for(user_id)
     seat.sid = None
+    app = current_app._get_current_object()
 
     def forfeit_if_gone():
         time.sleep(manager.GRACE_SECONDS)
         if seat.sid is None and not room.finished:
-            _finish(room, room.color_for(user_id), "abandoned")
+            _finish_in_app_context(app, room, room.color_for(user_id), "abandoned")
 
     threading.Thread(target=forfeit_if_gone, daemon=True).start()
 
@@ -129,7 +137,7 @@ def on_challenge_cancel(_data=None):
 @socketio.on("challenge:join")
 def on_challenge_join(data):
     code = str(data.get("code") or "").upper()
-    challenge = manager.LOBBY.take_challenge(code)
+    challenge = manager.LOBBY.take_challenge(code, exclude_user_id=current_user.id)
     if challenge is None:
         emit("error:toast", {"key": "lobby.challenge_gone"})
         return
@@ -171,7 +179,7 @@ def on_quick_join(data):
     black_user = opponent_user if me_white else current_user
     socketio.emit("queue:matched", {}, to=opponent.sid)
     _start_game(white_user=white_user, black_user=black_user,
-                tc_key=tc_key, rated=rated)
+                tc_key=entry.tc_key, rated=entry.rated)
 
 
 @socketio.on("quick:cancel")
@@ -260,6 +268,12 @@ def on_game_move(data):
     if color is None:
         emit("error:toast", {"key": "game.not_player"})
         return
+    active = room.active_clock()
+    if active is not None and active[1] <= 0:
+        # A move submitted after the flag must not be rescued by the increment.
+        _finish(room, active[0], "timeout")
+        emit("error:toast", {"key": "game.invalid_game-over"})
+        return
     expected = "white" if room.board.turn == chess.WHITE else "black"
     if color != expected:
         emit("error:toast", {"key": "game.not_your_turn"})
@@ -298,14 +312,20 @@ def on_game_chat(data):
     # Only the two players may talk in the game room (spectators can join).
     if room.color_for(current_user.id) is None:
         return
-    message = ChatMessage(game_id=game.id, sender="player", text=text[:500])
+    message = ChatMessage(
+        game_id=game.id, sender="player", user_id=current_user.id, text=text[:500]
+    )
     db.session.add(message)
     db.session.commit()
-    socketio.emit("game:chat",
-                  {"username": current_user.username,
-                   "user_id": current_user.id,
-                   "text": text[:500]},
-                  to=game_room(game_id))
+    payload = {
+        "username": current_user.username,
+        "user_id": current_user.id,
+        "text": text[:500],
+    }
+    # Spectators may follow the board, but must not receive the players'
+    # private conversation. User rooms also preserve chat in multiple tabs.
+    for player_id in {room.white.user_id, room.black.user_id}:
+        socketio.emit("game:chat", payload, to=user_room(player_id))
 
 
 @socketio.on("game:resign")
@@ -354,7 +374,7 @@ def on_draw_accept(data):
 def on_draw_decline(data):
     game_id = int(data.get("game_id") or 0)
     room = manager.LOBBY.get_room(game_id)
-    if room is None:
+    if room is None or room.color_for(current_user.id) is None:
         return
     room.draw_offered_by = None
     socketio.emit("game:draw:declined", {}, to=game_room(game_id))
@@ -365,7 +385,7 @@ def on_draw_decline(data):
 def on_rematch(data):
     game_id = int(data.get("game_id") or 0)
     room = manager.LOBBY.get_room(game_id)
-    if room is None or not room.finished:
+    if room is None or not room.finished or room.color_for(current_user.id) is None:
         return
     if room.rematch_offered_by is None:
         room.rematch_offered_by = current_user.id
@@ -389,6 +409,7 @@ def _finish(room: manager.Room, loser_color: str | None, termination: str) -> No
     """Finish a game from the socket side (resign / timeout / abandoned)."""
     if room.finished:
         return
+    manager.settle_clocks(room)
     room.finished = True
     room.finished_at = time.monotonic()
     room.stop_event.set()
@@ -412,8 +433,25 @@ def _finish(room: manager.Room, loser_color: str | None, termination: str) -> No
     }, to=game_room(room.game_id))
 
 
+def _finish_in_app_context(app, room: manager.Room, loser_color: str | None,
+                           termination: str) -> None:
+    """Run database-backed finishing from a daemon thread safely."""
+    with app.app_context():
+        try:
+            _finish(room, loser_color, termination)
+        except Exception:  # noqa: BLE001 - keep the watcher alive for other rooms
+            db.session.rollback()
+            # _finish marks the room before committing. Make it eligible for
+            # a later retry instead of leaving a permanently stuck room.
+            room.finished = False
+            room.finished_at = None
+            room.stop_event.clear()
+            app.logger.exception("Could not finish game %s", room.game_id)
+
+
 def _close_room(room: manager.Room, game: Game) -> None:
     """Called after a move ended the game (mate/stalemate/draw rules)."""
+    manager.settle_clocks(room)
     room.finished = True
     room.finished_at = time.monotonic()
     room.stop_event.set()
@@ -425,7 +463,7 @@ def _close_room(room: manager.Room, game: Game) -> None:
     }, to=game_room(room.game_id))
 
 
-def _flag_watcher() -> None:
+def _flag_watcher(app) -> None:
     """Background loop: flag players who ran out of time and prune stale rooms."""
     while True:
         time.sleep(0.5)
@@ -442,12 +480,14 @@ def _flag_watcher() -> None:
                 continue
             color, remaining = active
             if remaining <= 0:
-                _finish(room, color, "timeout")
+                _finish_in_app_context(app, room, color, "timeout")
 
 
-def start_flag_watcher() -> None:
+def start_flag_watcher(app=None) -> None:
     global _flag_thread_started
+    if app is None:
+        app = current_app._get_current_object()
     if not _flag_thread_started:
         _flag_thread_started = True
-        threading.Thread(target=_flag_watcher, daemon=True,
+        threading.Thread(target=_flag_watcher, args=(app,), daemon=True,
                          name="clock-flag-watcher").start()

@@ -90,7 +90,10 @@ class User(UserMixin, db.Model):
                 continue
             value = patch[key]
             if isinstance(default, bool):
-                data[key] = bool(value)
+                if isinstance(value, str):
+                    data[key] = value.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    data[key] = bool(value)
             elif isinstance(default, int) and not isinstance(default, bool):
                 try:
                     data[key] = max(0, min(100, int(value)))
@@ -164,12 +167,14 @@ class Game(db.Model):
 
     white_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     black_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
-    white = db.relationship("User", foreign_keys=[white_id])
+    white = db.relationship("User", foreign_keys=[white_id], overlaps="games")
     black = db.relationship("User", foreign_keys=[black_id])
 
     ai_side = db.Column(db.String(8), default="", nullable=False)  # "" | white | black
     ai_provider = db.Column(db.String(24), default="", nullable=False)
     ai_model = db.Column(db.String(120), default="", nullable=False)
+    # Per-game switch; the profile setting is only the default for new games.
+    ai_chat_enabled = db.Column(db.Boolean, default=True, nullable=False)
 
     result = db.Column(db.String(8), default="*", nullable=False)  # 1-0 | 0-1 | 1/2-1/2 | *
     termination = db.Column(db.String(24), default="", nullable=False)
@@ -249,6 +254,8 @@ class ChatMessage(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     game_id = db.Column(db.Integer, db.ForeignKey("games.id"), nullable=False, index=True)
+    # Null for AI/system messages and for rows created before this field existed.
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
     sender = db.Column(db.String(16), nullable=False)  # player | ai | system
     kind = db.Column(db.String(8), default="text", nullable=False)  # text | key
     text = db.Column(db.Text, nullable=False)
@@ -258,6 +265,7 @@ class ChatMessage(db.Model):
         return {
             "id": self.id,
             "sender": self.sender,
+            "user_id": self.user_id,
             "kind": self.kind,
             "text": self.text,
             "ts": self.created_at.isoformat() if self.created_at else None,

@@ -118,7 +118,7 @@ Opponent's last move: {last}
 def build_retry_prompt(board: chess.Board, *, bad_reply: str, lang: str,
                        persona_key: str, persona_custom: str) -> str:
     """The follow-up message sent when the model produced an illegal move."""
-    persona_name, _ = persona_for(persona_key, persona_custom)
+    _persona_name, _ = persona_for(persona_key, persona_custom)
     return f"""Your previous answer was:
 
 {bad_reply[:400]}
@@ -143,7 +143,7 @@ def parse_reply(text: str) -> tuple[str | None, str | None]:
 
     Returns (None, None) when nothing sensible could be parsed at all.
     """
-    if not text:
+    if not isinstance(text, str) or not text:
         return None, None
     move = chat = None
     match = re.search(r"MOVE:\s*([^\n\r]+)", text, re.IGNORECASE)
@@ -157,17 +157,24 @@ def parse_reply(text: str) -> tuple[str | None, str | None]:
 
 
 def resolve_move(board: chess.Board, token: str | None) -> chess.Move | None:
-    """Interpret a move token as UCI first, then as SAN; must be legal."""
-    if not token:
+    """Interpret a move token as UCI first, then as SAN; must be legal.
+
+    UCI is case-insensitive, but SAN is not: lowercasing the whole token turns
+    ``Nf3`` into the invalid ``nf3`` and also breaks castling notation.
+    """
+    if not isinstance(token, str) or not token.strip():
         return None
-    token = token.strip().lower()
+    token = token.strip()
     try:
-        move = chess.Move.from_uci(token)
+        move = chess.Move.from_uci(token.lower())
         if move in board.legal_moves:
             return move
     except ValueError:
         pass
+    san_token = token.replace("0", "O")
+    if re.fullmatch(r"[oO]-[oO](?:-[oO])?", san_token):
+        san_token = san_token.upper()
     try:
-        return board.parse_san(token.replace("0", "O"))
-    except (ValueError, chess.InvalidMoveError):
+        return board.parse_san(san_token)
+    except ValueError:
         return None

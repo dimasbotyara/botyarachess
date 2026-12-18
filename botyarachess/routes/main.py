@@ -65,6 +65,7 @@ def review_page(game_id: int):
     review_data = {
         "id": game.id,
         "moves": game.san_list,
+        "uci_moves": game.uci_list,
         "players": {
             "white": game.white.username if game.white else "AI",
             "black": game.black.username if game.black else "AI",

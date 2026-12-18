@@ -13,6 +13,32 @@ from .extensions import csrf, db, login_manager, socketio
 from .localization.strings import locale_for
 
 
+def _ensure_schema() -> None:
+    """Create new databases and add the small additive migrations we need.
+
+    The project intentionally uses SQLite without an external migration
+    framework. ``create_all`` does not alter existing tables, so add columns
+    introduced after the first release explicitly and idempotently.
+    """
+    db.create_all()
+    if db.engine.dialect.name != "sqlite":
+        return
+    additions = (
+        ("games", "ai_chat_enabled", "BOOLEAN NOT NULL DEFAULT 1"),
+        ("chat_messages", "user_id", "INTEGER"),
+    )
+    with db.engine.begin() as connection:
+        for table, column, definition in additions:
+            columns = {
+                row[1]
+                for row in connection.exec_driver_sql(f"PRAGMA table_info({table})")
+            }
+            if column not in columns:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                )
+
+
 def create_app(config_object: type[Config] = Config) -> Flask:
     app = Flask(__name__, static_folder="../static", template_folder="../templates")
     app.config.from_object(config_object)
@@ -55,9 +81,9 @@ def create_app(config_object: type[Config] = Config) -> Flask:
         return render_template("errors/403.html"), 403
 
     with app.app_context():
-        db.create_all()
+        _ensure_schema()
 
     from .games.events import start_flag_watcher
-    start_flag_watcher()
+    start_flag_watcher(app)
 
     return app

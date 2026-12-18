@@ -39,7 +39,7 @@
           {% endif %}
           <span class="input-hint">{{ game.termination }}</span>
         </td>
-        <td>{{ game.moves_san|length }}</td>
+        <td>{{ game.uci_list|length }}</td>
         <td style="text-align:right; white-space:nowrap">
           <a class="btn" href="/game/{{ game.id }}"><span data-icon="play"></span></a>
           <a class="btn" href="/review/{{ game.id }}"><span data-icon="gauge"></span><span data-i18n="history.review">Review</span></a>

@@ -7,9 +7,11 @@ towards the provider itself.
 """
 from __future__ import annotations
 
+import math
 import re
 
 import requests
+from flask import current_app, has_app_context
 
 PROVIDERS = ("manual", "openai", "anthropic", "gemini", "lmstudio", "compat")
 
@@ -34,6 +36,32 @@ DEFAULT_MODELS = {
 
 class AIProviderError(Exception):
     """Raised for any network/API failure; message is safe to show."""
+
+
+def _temperature(cfg: dict) -> float:
+    """Return the configured temperature without treating zero as missing."""
+    value = cfg.get("temperature")
+    if value is None or value == "":
+        value = 0.7
+    try:
+        temperature = float(value)
+        if not math.isfinite(temperature):
+            raise ValueError
+        return temperature
+    except (TypeError, ValueError) as exc:
+        raise AIProviderError("invalid-temperature") from exc
+
+
+def _request_timeout() -> float:
+    """Read the timeout from the active app config when one is available."""
+    if has_app_context():
+        try:
+            timeout = float(current_app.config.get("AI_REQUEST_TIMEOUT", 120))
+            if math.isfinite(timeout) and timeout > 0:
+                return timeout
+        except (TypeError, ValueError):
+            pass
+    return 120.0
 
 
 def _lmstudio_base_url(cfg: dict) -> str:
@@ -94,15 +122,17 @@ def _call_openai_shape(cfg: dict, system: str, user: str, timeout: int) -> str:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "temperature": float(cfg.get("temperature") or 0.7),
+        "temperature": _temperature(cfg),
         "max_tokens": 300,
     }
     data = _post(f"{base}/chat/completions", headers=headers, json_body=body, timeout=timeout)
     try:
         content = data["choices"][0]["message"]["content"]
+        if not isinstance(content, str):
+            raise TypeError("content is not text")
     except (KeyError, IndexError, TypeError) as exc:
         raise AIProviderError("bad-response") from exc
-    return content or ""
+    return content
 
 
 def _call_anthropic(cfg: dict, system: str, user: str, timeout: int) -> str:
@@ -122,13 +152,13 @@ def _call_anthropic(cfg: dict, system: str, user: str, timeout: int) -> str:
             "max_tokens": 300,
             "system": system,
             "messages": [{"role": "user", "content": user}],
-            "temperature": float(cfg.get("temperature") or 0.7),
+            "temperature": _temperature(cfg),
         },
         timeout=timeout,
     )
     try:
         return "".join(block.get("text", "") for block in data["content"])
-    except (KeyError, TypeError) as exc:
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise AIProviderError("bad-response") from exc
 
 
@@ -148,7 +178,7 @@ def _call_gemini(cfg: dict, system: str, user: str, timeout: int) -> str:
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {
-                "temperature": float(cfg.get("temperature") or 0.7),
+                "temperature": _temperature(cfg),
                 "maxOutputTokens": 300,
             },
         },
@@ -157,14 +187,14 @@ def _call_gemini(cfg: dict, system: str, user: str, timeout: int) -> str:
     try:
         parts = data["candidates"][0]["content"]["parts"]
         return "".join(part.get("text", "") for part in parts)
-    except (KeyError, IndexError, TypeError) as exc:
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise AIProviderError("bad-response") from exc
 
 
 def call_llm(cfg: dict, system_prompt: str, user_prompt: str) -> str:
     """Send one prompt to the configured provider and return raw text."""
     provider = cfg.get("provider")
-    timeout = 120
+    timeout = _request_timeout()
     if provider == "openai" or provider == "compat" or provider == "lmstudio":
         return _call_openai_shape(cfg, system_prompt, user_prompt, timeout)
     if provider == "anthropic":

@@ -49,7 +49,7 @@
         <td><span class="badge">{{ game.mode }}</span></td>
         <td>
           {% if game.result == '*' %}
-          <span class="badge badge-accent">{{ game.moves_san|length // 2 }} moves</span>
+          <span class="badge badge-accent">{{ game.uci_list|length }} moves</span>
           {% else %}
           <span class="badge badge-success">{{ game.result }}</span>
           {% endif %}

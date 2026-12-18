@@ -90,7 +90,9 @@ function showPly(n) {
 /** Analysis plies when available; plain SAN entries before that. */
 function pliesData() {
   if (analysis && analysis.plies) return analysis.plies;
-  return plies.map((san, i) => ({ ply: i + 1, san }));
+  return plies.map((san, i) => ({
+    ply: i + 1, san, uci: gameData.uci_moves?.[i] || '',
+  }));
 }
 
 function buildMoveList() {
@@ -226,20 +228,27 @@ async function startReview(speed) {
     }
     progressNode.textContent = t('review.progress', { p: 0 });
     const poll = setInterval(async () => {
-      const status = await api(`/api/review/status/${start.job_id}`);
-      if (status.error) { clearInterval(poll); return; }
-      progressNode.textContent = t('review.progress', { p: status.progress });
-      if (status.done && !status.error) {
-        clearInterval(poll);
-        const data = await api(`/api/games/${gameData.id}/analysis`);
-        if (data.analysis) {
-          analysis = data.analysis;
-          renderAnalysis();
+      try {
+        const status = await api(`/api/review/status/${start.job_id}`);
+        if (status.error) {
+          clearInterval(poll);
+          toastError(status.error);
+          progressNode.textContent = '';
+          return;
         }
-        progressNode.textContent = '';
-      } else if (status.error) {
+        progressNode.textContent = t('review.progress', { p: status.progress });
+        if (status.done) {
+          clearInterval(poll);
+          const data = await api(`/api/games/${gameData.id}/analysis`);
+          if (data.analysis) {
+            analysis = data.analysis;
+            renderAnalysis();
+          }
+          progressNode.textContent = '';
+        }
+      } catch (error) {
         clearInterval(poll);
-        toastError(status.error);
+        toastError(error);
         progressNode.textContent = '';
       }
     }, 700);

@@ -56,7 +56,13 @@ def game_page(game_id: int):
     state = service.state_payload(game)
     if game.mode == "ai":
         state["chat"] = [m.payload() for m in game.messages.limit(200)]
-        state["ai"] = current_user.masked_ai()
+        ai_state = current_user.masked_ai()
+        ai_state.update({
+            "provider": game.ai_provider or ai_state.get("provider", "manual"),
+            "model": game.ai_model,
+            "chat_enabled": getattr(game, "ai_chat_enabled", True),
+        })
+        state["ai"] = ai_state
 
     return render_template(
         "play/game.html",

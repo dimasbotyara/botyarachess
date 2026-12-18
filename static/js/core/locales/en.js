@@ -187,6 +187,7 @@ export const en = {
   // AI modes
   'ai.fallback_random': 'I could not find a legal move, sorry! I played a random one. 🙈',
   'ai.provider_error|{msg}': 'AI provider error: {msg}',
+  'ai.retry': 'Retry AI move',
   'ai.illegal_move': 'The AI answered with an illegal move and will be asked again…',
   'ai.manual_title': 'Manual AI mode',
   'ai.manual_step1': '1. Copy the prompt below and send it to your favourite chatbot (ChatGPT, Claude, etc.)',
