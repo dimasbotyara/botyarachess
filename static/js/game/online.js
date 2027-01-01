@@ -41,6 +41,9 @@ async function main() {
   });
 
   socket.on('game:draw:offered', (data) => {
+    // The offerer and spectators must not see an accept/decline dialog for
+    // an offer they cannot act on (the server rejects those anyway).
+    if (!isPlayer || data.color === myColor) return;
     sounds.notify();
     const accept = window.confirm(t('game.draw_incoming', { name: data.username }));
     if (accept) socket.emit('game:draw:accept', { game_id: gameId });
@@ -52,6 +55,9 @@ async function main() {
   });
 
   socket.on('game:rematch:offered', (data) => {
+    // Skip the offerer's own broadcast (username matches) and spectators;
+    // only the other player can accept a rematch.
+    if (!isPlayer || data.username === myUsername()) return;
     sounds.notify();
     if (window.confirm(t('game.rematch_incoming', { name: data.username }))) {
       socket.emit('game:rematch', { game_id: gameId });
@@ -76,6 +82,10 @@ async function main() {
 
   function myUserId() {
     return Number(root.dataset.userId || 0);
+  }
+
+  function myUsername() {
+    return root.dataset.username || '';
   }
 
   controller = new GameController({
@@ -110,6 +120,9 @@ async function main() {
   if (!isPlayer) {
     document.getElementById('btn-resign')?.classList.add('hidden');
     document.getElementById('btn-draw')?.classList.add('hidden');
+    // Spectators cannot chat: the server drops their messages, so showing
+    // an input row would only echo text nobody else ever receives.
+    document.querySelector('.chat-input-row')?.classList.add('hidden');
   }
 }
 
