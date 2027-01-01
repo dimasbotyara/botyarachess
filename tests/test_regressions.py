@@ -347,3 +347,62 @@ def test_unicode_export_has_a_valid_content_disposition(app, client) -> None:
     disposition = response.headers["Content-Disposition"]
     assert "filename*=UTF-8''" in disposition
     assert "%D0%98" in disposition
+
+
+def test_move_response_board_matches_the_ai_reply(app, client) -> None:
+    """The AI's move must be reflected in fen/turn/check, not just the move list.
+
+    Regression: the response was built from the board *before* the AI turn,
+    so the client froze on "AI is thinking…" and the AI's reply only appeared
+    after a manual page reload.
+    """
+    register(client, "aiboardowner")
+    assert client.post("/api/settings/ai", json={
+        "provider": "compat", "base_url": "http://provider.invalid/v1", "model": "m",
+    }).status_code == 200
+    game_id = client.post("/api/games/ai", json={"color": "white"}).get_json()["game_id"]
+
+    def fake_llm(cfg, system, user):
+        return "MOVE: e7e5\nCHAT: hello"
+
+    with patch.object(providers, "call_llm", side_effect=fake_llm):
+        response = client.post(f"/api/games/{game_id}/move", json={"uci": "e2e4"})
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["ai_move"]["uci"] == "e7e5"
+
+    # fen must match the full move list (e4 + the AI's e5), and it must be
+    # the human's turn again.
+    board = chess.Board(payload["fen"])
+    replay = chess.Board()
+    for move in payload["moves"]:
+        replay.push_uci(move["uci"])
+    assert board.fen() == replay.fen()
+    assert payload["turn"] == "white"
+    assert payload["last_move"] == "e7e5"
+
+
+def test_engine_path_environment_variables_are_honoured(monkeypatch) -> None:
+    """STOCKFISH_PATH / GNUCHESS_PATH from the environment must be used first.
+
+    Regression: README and the config docstring document env-var overrides,
+    but open_engine() only looked at the Config class and PATH.
+    """
+    with patch.object(review, "_try_open",
+                      side_effect=lambda path, protocol: (object(), protocol)) as opener:
+        monkeypatch.setenv("STOCKFISH_PATH", "/opt/engines/sf-custom")
+        opened = review.open_engine()
+        assert opened is not None
+        assert opened[1] == "stockfish"
+        assert opener.call_args.args[0] == "/opt/engines/sf-custom"
+
+    # A GNUCHESS_PATH env var wins over the PATH lookup for gnuchess.
+    with patch.object(review, "_try_open",
+                      side_effect=lambda path, protocol: (object(), protocol)) as opener, \
+            patch.object(review.shutil, "which", return_value=None):
+        monkeypatch.delenv("STOCKFISH_PATH", raising=False)
+        monkeypatch.setenv("GNUCHESS_PATH", "/opt/engines/gnuchess-custom")
+        opened = review.open_engine()
+        assert opened is not None
+        assert opened[1] == "gnuchess"
+        assert opener.call_args.args[0] == "/opt/engines/gnuchess-custom"

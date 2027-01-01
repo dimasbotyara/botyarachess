@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import threading
 import time
@@ -116,6 +117,13 @@ def _try_open(path: str, protocol: str):
 def open_engine() -> tuple[chess.engine.SimpleEngine, str, str] | None:
     """Detect and open the best available engine. Returns (engine, name, protocol)."""
     candidates: list[tuple[str, str | None]] = []
+    # Documented order: explicit environment variable first, then the config
+    # value, then the PATH lookup.
+    for env_name, engine_name in (("STOCKFISH_PATH", "stockfish"),
+                                  ("GNUCHESS_PATH", "gnuchess")):
+        env_path = os.environ.get(env_name)
+        if env_path:
+            candidates.append((engine_name, env_path))
     if Config.STOCKFISH_PATH:
         candidates.append(("stockfish", Config.STOCKFISH_PATH))
     if Config.GNUCHESS_PATH:

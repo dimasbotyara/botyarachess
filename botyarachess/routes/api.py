@@ -340,6 +340,13 @@ def post_move(game_id: int):
         ai_turn = board.turn == (chess.WHITE if ai_color == "white" else chess.BLACK)
         if ai_turn:
             ai_payload = _run_ai_turn(game, message)
+            if ai_payload:
+                # The AI turn may have applied a move to its own board copy;
+                # rebuild the position from the game so fen/turn/check in the
+                # response always match the (now longer) move list. Otherwise
+                # the client would freeze on "AI is thinking…" with the AI's
+                # reply invisible until a page reload.
+                board = service.board_from_game(game)
 
     return jsonify(_move_response(game, board, {}, ai_payload))
 
